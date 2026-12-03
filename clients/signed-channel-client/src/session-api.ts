@@ -1,5 +1,5 @@
 import { bytesToBase64, toBase64 } from './base64.js';
-import { CryptoCore } from './crypto-core.js';
+import { CHANNEL_SUITE, CryptoCore } from './crypto-core.js';
 import { SessionStore } from './session-store.js';
 
 /**
@@ -33,9 +33,11 @@ export class SessionApi {
     const EncryptionPublicKeyBase64 = this.crypto.base64Stringify(encryptionPublicKeyData);
     const TimeStampWithOffSetUTC = new Date().toISOString();
 
+    // The suite goes inside the signed blob, so it cannot be downgraded in transit.
     const EncryptionPublicKeyRequestWithTimestampAsBase64 = this.crypto.base64Stringify({
       EncryptionPublicKeyBase64,
       TimeStampWithOffSetUTC,
+      Suite: CHANNEL_SUITE,
     });
 
     const signature = await this.crypto.signMessage(

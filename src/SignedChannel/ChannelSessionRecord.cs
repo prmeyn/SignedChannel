@@ -43,6 +43,13 @@ public class ChannelSessionRecord
     /// <summary>Channel version this session registered with.</summary>
     public required string ApiVersion { get; init; }
 
+    /// <summary>
+    /// The <see cref="ChannelSuites"/> id the session registered with. Null on records written
+    /// before 10.10.0; such a session, or one whose suite the host has since switched off, is
+    /// answered 401 and the browser registers again.
+    /// </summary>
+    public string? Suite { get; init; }
+
     /// <summary>Live SignalR connections (tabs) belonging to this session.</summary>
     public List<string> ConnectionIds { get; set; } = [];
 

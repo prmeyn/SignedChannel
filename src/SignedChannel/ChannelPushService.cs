@@ -115,7 +115,9 @@ public class ChannelPushService
             var session = await _sessions.GetByIdAsync(sessionId)
                 ?? throw new InvalidOperationException($"Session not found: {sessionId}");
             var encryptionKey = ChannelCrypto.Deserialize<EncryptDecryptPublicKey>(session.EncryptionPublicKeyBase64);
-            encrypted = Convert.ToBase64String(encryptionKey.Encrypt(payload));
+            // A hybrid envelope (AES-256-GCM, key wrapped to the session's RSA key): no size limit,
+            // unlike RSA-OAEP alone, which capped a push at 190 bytes.
+            encrypted = Convert.ToBase64String(encryptionKey.EncryptHybrid(payload));
         }
 
         return new PushMessage

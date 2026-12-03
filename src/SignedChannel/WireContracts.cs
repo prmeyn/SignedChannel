@@ -29,17 +29,26 @@ public sealed record SessionPublicKeysRegistrationRequest(
     int? MaxTouchPoints = null);
 
 /// <summary>
-/// The signed inner blob of a registration: the encryption key, and when it was made. The
-/// timestamp is what bounds how long a captured registration stays usable.
+/// The signed inner blob of a registration: the encryption key, when it was made, and the suite of
+/// algorithms the session uses. The timestamp is what bounds how long a captured registration stays
+/// usable; the suite is in here, not beside it, so it is covered by the signature and cannot be
+/// downgraded in transit.
 /// </summary>
+/// <param name="EncryptionPublicKeyBase64">Base64 JSON of the RSA public JWK.</param>
+/// <param name="TimeStampWithOffSetUTC">When the browser made the request.</param>
+/// <param name="Suite">
+/// A <see cref="ChannelSuites"/> id (since 10.10.0; required). A registration without one is refused.
+/// </param>
 public sealed record EncryptionPublicKeyWithTimestampRequest(
     string EncryptionPublicKeyBase64,
-    DateTimeOffset TimeStampWithOffSetUTC);
+    DateTimeOffset TimeStampWithOffSetUTC,
+    string? Suite = null);
 
 /// <summary>
 /// The handshake's answer. The session id comes back <em>encrypted to the browser's own
-/// encryption key</em>, so it is established without ever crossing the wire in the clear — an
-/// observer of the exchange cannot replay requests as that session.
+/// encryption key</em> (a PublicKeyUtils <c>HybridEnvelope</c>, like every push), so it is
+/// established without ever crossing the wire in the clear — an observer of the exchange cannot
+/// replay requests as that session.
 /// </summary>
 public sealed record SessionPublicKeysRegistrationResponse(string EncryptedSessionIdAsBase64);
 

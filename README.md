@@ -190,7 +190,8 @@ In Angular, call `on` in a service or component and pass the returned function t
 ### How delivery works, and its limits
 
 - The instruction is stored on the server and only a short pointer is pushed over SignalR,
-  encrypted to the session's key (RSA payloads are size-limited; this way the payload is not).
+  encrypted to the session's key. (Pushes have no size limit since 10.10.0, but a pointer keeps
+  the instruction out of SignalR and lets only the addressed session collect it.)
   The browser then downloads the instruction over the signed channel. Only the session it was
   addressed to can collect it.
 - **It reaches the tabs that are connected and verified at that moment.** Nothing is queued for
@@ -262,6 +263,24 @@ The major version follows the .NET version it targets (10.x is .NET 10), so it i
 breaking-change signal: a minor release can change the API, and the release notes say so. Both
 halves always release together under one version; pin the pair exactly (`10.2.1`, not `^10.2.0`)
 and read the release notes before moving.
+
+**10.10.0** — **protocol change: update the npm client and the NuGet packages together**; a 10.9
+browser cannot register with a 10.10 server, nor the other way round. Built on PublicKeyUtils 10.3.0.
+- **Suites.** The browser names its suite of algorithms inside the signed registration blob
+  (`EncryptionPublicKeyWithTimestampRequest.Suite`), so it cannot be downgraded in transit. The only
+  suite is `"sc2"` (`ChannelSuites.Sc2`): ECDSA P-384 + SHA-512 signatures, RSA-OAEP-256 (2048+ bits)
+  to wrap per-message AES-256-GCM keys. The handshake refuses a missing or unknown suite, a verifying key
+  on another curve and an encryption key with another `alg`. The session stores its suite
+  (`ChannelSessionRecord.Suite`); a session without one (written before 10.10) gets `401`, and the
+  browser registers again.
+- **`SignedChannelOptions.AllowedSuites`** (default: every known suite) lets a host switch a suite off
+  without waiting for a release. It can only narrow the list: an unknown id or an empty list fails
+  startup. Sessions on a switched-off suite get `401` and re-register on an allowed one.
+- **Hybrid encryption for everything sent to the browser.** The handshake answer and every push are a
+  PublicKeyUtils `HybridEnvelope` (AES-256-GCM, its key RSA-OAEP-wrapped), so pushes are no longer limited
+  to 190 bytes. The client unwraps each AES key straight into a non-extractable `CryptoKey`; its RSA
+  private key now has the `unwrapKey` usage only. `CryptoCore.decryptMessage` takes an envelope.
+- Validator constructors take `IOptions<SignedChannelOptions>` (both are registered for you).
 
 **10.9.0** — crypto hardening, built on PublicKeyUtils 10.2.0. The browser client already does all
 of this, so it is unaffected; other clients that speak the protocol (a companion app, a worker) may not be:

@@ -110,7 +110,8 @@ public static class SignedChannelEndpoints
                 EncryptionPublicKeyBase64 = encryptionRequest.EncryptionPublicKeyBase64,
                 PreferredLanguageIsoCode = request.SelectedLanguageIsoCode,
                 ConnectionIds = [request.SignalRConnectionId],
-                ApiVersion = options.ApiVersion
+                ApiVersion = options.ApiVersion,
+                Suite = encryptionRequest.Suite
             };
 
             var observer = serviceProvider.GetService<IChannelSessionObserver>();
@@ -146,7 +147,7 @@ public static class SignedChannelEndpoints
             // Encrypted to the browser's own key: the session id is established without ever
             // appearing in the clear on the wire.
             return Results.Created(options.RegisterRoute,
-                new SessionPublicKeysRegistrationResponse(Convert.ToBase64String(encryptionPublicKey.Encrypt(sessionId))));
+                new SessionPublicKeysRegistrationResponse(Convert.ToBase64String(encryptionPublicKey.EncryptHybrid(sessionId))));
         });
     }
 

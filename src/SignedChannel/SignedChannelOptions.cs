@@ -49,6 +49,13 @@ public sealed class SignedChannelOptions
     /// <summary>Version tag stamped on new session records.</summary>
     public string ApiVersion { get; set; } = "v1";
 
+    /// <summary>
+    /// The <see cref="ChannelSuites"/> this host accepts. Defaults to every known suite. It can only
+    /// narrow the list: an unknown id fails startup. Removing a suite refuses new registrations with it
+    /// and answers existing sessions that use it with 401, so their browsers register again.
+    /// </summary>
+    public string[] AllowedSuites { get; set; } = [.. ChannelSuites.All.Keys];
+
     /// <summary>Route of the session handshake.</summary>
     public string RegisterRoute { get; set; } = "/api/session/register";
 
@@ -75,6 +82,21 @@ public sealed class SignedChannelOptions
         {
             throw new InvalidOperationException(
                 $"{nameof(SignedChannelOptions)}.{nameof(RootNamespace)} must be set to the namespace your actions are rooted at.");
+        }
+
+        if (AllowedSuites is null || AllowedSuites.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(SignedChannelOptions)}.{nameof(AllowedSuites)} must name at least one suite; with none, no browser can register.");
+        }
+        foreach (var suite in AllowedSuites)
+        {
+            if (!ChannelSuites.TryGet(suite, out _))
+            {
+                throw new InvalidOperationException(
+                    $"{nameof(SignedChannelOptions)}.{nameof(AllowedSuites)} contains '{suite}', which is not a known suite " +
+                    $"({string.Join(", ", ChannelSuites.All.Keys)}). The list can only switch suites off, not add them.");
+            }
         }
 
         if (DevActionPrefix is { Length: > 0 } prefix && !prefix.EndsWith('.'))
