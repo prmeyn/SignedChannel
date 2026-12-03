@@ -3,7 +3,7 @@
 // exactly the in-memory fallback path. The IndexedDB path needs a real browser.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChannelCore, CryptoCore, SessionApi, SessionStore, SignalRChannelConnection, fromBase64, bytesToBase64, base64ToBytes } from '../dist/index.js';
+import { ChannelCore, CryptoCore, CHANNEL_SUITE, SessionApi, SessionStore, SignalRChannelConnection, fromBase64, bytesToBase64, base64ToBytes } from '../dist/index.js';
 
 class MemoryStorage {
   #items = new Map();
@@ -19,6 +19,27 @@ const subtle = globalThis.crypto.subtle;
 globalThis.window = globalThis;
 let navigations;
 globalThis.location = { assign: (url) => navigations.push(url), href: 'http://localhost/test' };
+
+/**
+ * Seals text the way the server does (PublicKeyUtils HybridEnvelope, version 1): a fresh AES-256-GCM
+ * key wrapped with RSA-OAEP-256, header as additional data. Returns the base64 the server sends.
+ */
+async function seal(rsaPublicKey, text) {
+  const aesKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+  const wrapped = new Uint8Array(await subtle.encrypt({ name: 'RSA-OAEP' }, rsaPublicKey, await subtle.exportKey('raw', aesKey)));
+  const header = new Uint8Array(3 + wrapped.length);
+  header[0] = 1;
+  header[1] = wrapped.length >> 8;
+  header[2] = wrapped.length & 0xff;
+  header.set(wrapped, 3);
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: header }, aesKey, new TextEncoder().encode(text)));
+  const envelope = new Uint8Array(header.length + nonce.length + ciphertext.length);
+  envelope.set(header);
+  envelope.set(nonce, header.length);
+  envelope.set(ciphertext, header.length + nonce.length);
+  return bytesToBase64(envelope);
+}
 
 beforeEach(() => {
   globalThis.sessionStorage = new MemoryStorage();
@@ -44,11 +65,12 @@ function mockRegisterServer(sessionId) {
         { name: 'ECDSA', hash: body.HashAlgorithm }, verifyKey,
         base64ToBytes(body.EncryptionPublicKeySignatureAsBase64),
         new TextEncoder().encode(body.EncryptionPublicKeyRequestWithTimestampAsBase64));
-      const { EncryptionPublicKeyBase64 } = JSON.parse(fromBase64(body.EncryptionPublicKeyRequestWithTimestampAsBase64));
+      const { EncryptionPublicKeyBase64, Suite } = JSON.parse(fromBase64(body.EncryptionPublicKeyRequestWithTimestampAsBase64));
+      seen.suite = Suite;
       const encJwk = JSON.parse(fromBase64(EncryptionPublicKeyBase64));
+      seen.encryptionJwk = encJwk;
       const encKey = await subtle.importKey('jwk', encJwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['encrypt']);
-      const ciphertext = await subtle.encrypt({ name: 'RSA-OAEP' }, encKey, new TextEncoder().encode(sessionId));
-      return new Response(JSON.stringify({ encryptedSessionIdAsBase64: bytesToBase64(new Uint8Array(ciphertext)) }), { status: 201 });
+      return new Response(JSON.stringify({ encryptedSessionIdAsBase64: await seal(encKey, sessionId) }), { status: 201 });
     }
     if (url === '/api/action') {
       seen.actionSignatureValid = await subtle.verify(
@@ -212,9 +234,7 @@ async function connectChannel(sessionId, actions) {
     }
     return new Response(JSON.stringify(answer), { status: 202 });
   };
-  async function encrypt(text) {
-    return bytesToBase64(new Uint8Array(await subtle.encrypt({ name: 'RSA-OAEP' }, encryptionKey, new TextEncoder().encode(text))));
-  }
+  const encrypt = (text) => seal(encryptionKey, text);
 
   let onConnected;
   let receive;
@@ -402,4 +422,62 @@ test('onConnectionVerified fires for every verified connection, while channelBou
 
   assert.equal(channel.channelBound, true);
   assert.equal(verified, 2);
+});
+
+test('the suite is named inside the signed registration blob', async () => {
+  const seen = mockRegisterServer('session-suite');
+  const crypto = new CryptoCore();
+  const api = new SessionApi(crypto, new SessionStore());
+
+  assert.equal(await api.registerSession('browser-1', 'conn-1', 'en'), 'session-suite');
+  assert.equal(CHANNEL_SUITE, 'sc2');
+  assert.equal(seen.suite, 'sc2');
+  assert.equal(seen.registrationSignatureValid, true); // the signature covers the blob, suite included
+  assert.equal(seen.encryptionJwk.alg, 'RSA-OAEP-256');
+  assert.deepEqual(seen.encryptionJwk.key_ops, ['encrypt']);
+});
+
+test('the RSA private key can only unwrap keys, and is non-extractable', async () => {
+  const pair = await new CryptoCore().generateEncryptionKeyPair();
+  assert.deepEqual(pair.privateKey.usages, ['unwrapKey']);
+  assert.equal(pair.privateKey.extractable, false);
+  assert.deepEqual(pair.publicKey.usages, ['encrypt']);
+});
+
+test('an envelope of any size opens; an altered, truncated or other-version one yields null', async () => {
+  const core = new CryptoCore();
+  const pair = await core.generateEncryptionKeyPair();
+  const long = 'x'.repeat(5000) + ' – ünïcødé ✓';
+
+  const sealed = await seal(pair.publicKey, long);
+  assert.equal(await core.decryptEncryptedStringAsBase64(sealed, pair.privateKey), long);
+  assert.equal(await core.decryptEncryptedStringAsBase64(await seal(pair.publicKey, ''), pair.privateKey), '');
+
+  const bytes = base64ToBytes(sealed);
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    for (const index of [0, 2, 3, 258, 259, 271, bytes.length - 1]) {
+      const altered = bytes.slice();
+      altered[index] ^= 1;
+      assert.equal(await core.decryptEncryptedStringAsBase64(bytesToBase64(altered), pair.privateKey), null, `byte ${index}`);
+    }
+    assert.equal(await core.decryptEncryptedStringAsBase64(bytesToBase64(bytes.slice(0, 200)), pair.privateKey), null);
+    const other = await core.generateEncryptionKeyPair();
+    assert.equal(await core.decryptEncryptedStringAsBase64(sealed, other.privateKey), null);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test('a push larger than RSA-OAEP alone could carry is delivered', async () => {
+  const big = 'p'.repeat(1000);
+  const { push, requests } = await connectChannel('session-big', {
+    'Channel.Register': () => ({ isSignedIn: false }),
+    'Channel.VerifyConnection': ({ token }) => ({ verified: token === big }),
+  });
+
+  await push('Channel.ConnectionChallenge', big);
+
+  assert.equal(requests.find((r) => r.actionName === 'Channel.VerifyConnection')?.payload.token, big);
 });

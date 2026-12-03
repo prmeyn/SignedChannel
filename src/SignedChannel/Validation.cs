@@ -1,6 +1,7 @@
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Options;
 using PublicKeyUtils.CryptoKeys;
 
 namespace SignedChannel;
@@ -16,8 +17,9 @@ namespace SignedChannel;
 public sealed class PublicKeysRegistrationRequestValidatorV1 : AbstractValidator<SessionPublicKeysRegistrationRequest>
 {
     /// <summary>Creates the validator.</summary>
-    public PublicKeysRegistrationRequestValidatorV1(TimestampFreshness freshness)
+    public PublicKeysRegistrationRequestValidatorV1(TimestampFreshness freshness, IOptions<SignedChannelOptions> channelOptions)
     {
+        var allowedSuites = channelOptions.Value.AllowedSuites;
         RuleFor(request => request).Custom((request, context) =>
         {
             if (string.IsNullOrWhiteSpace(request?.SignalRConnectionId))
@@ -55,6 +57,24 @@ public sealed class PublicKeysRegistrationRequestValidatorV1 : AbstractValidator
                 return;
             }
 
+            // Read from the signed blob, so a suite cannot be swapped in transit. Every algorithm the
+            // session will use follows from it; nothing below is the client's free choice.
+            if (string.IsNullOrWhiteSpace(encryptionRequest.Suite))
+            {
+                context.AddFailure("Suite is missing but required.");
+                return;
+            }
+            if (!ChannelSuites.TryGet(encryptionRequest.Suite, out var suite))
+            {
+                context.AddFailure("Suite is not a known suite.");
+                return;
+            }
+            if (!allowedSuites.Contains(suite.Id))
+            {
+                context.AddFailure($"Suite {suite.Id} is not allowed by this server.");
+                return;
+            }
+
             SignVerifyPublicKey signVerifyPublicKey;
             try
             {
@@ -77,12 +97,26 @@ public sealed class PublicKeysRegistrationRequestValidatorV1 : AbstractValidator
                 return;
             }
 
+            if (signVerifyPublicKey.Crv != suite.SigningCurve)
+            {
+                context.AddFailure($"Suite {suite.Id} requires a {suite.SigningCurve} verifying key.");
+                return;
+            }
+            if (encryptDecryptPublicKey.Algorithm != suite.EncryptionAlgorithm)
+            {
+                context.AddFailure($"Suite {suite.Id} requires an {suite.EncryptionAlgorithm} encryption key.");
+                return;
+            }
+
             // Exercised now rather than trusted: the handshake's response is encrypted with this
             // key, so a key that parses but cannot encrypt would fail after the session was
             // already created, leaving a session the browser can never learn the id of.
             try
             {
-                _ = encryptDecryptPublicKey.Encrypt(Guid.NewGuid().ToString());
+                if (encryptDecryptPublicKey.EncryptHybrid(Guid.NewGuid().ToString()).Length == 0)
+                {
+                    throw new InvalidOperationException("The 'key_ops' value does not allow encryption.");
+                }
             }
             catch (Exception ex)
             {
@@ -96,9 +130,9 @@ public sealed class PublicKeysRegistrationRequestValidatorV1 : AbstractValidator
                 context.AddFailure("HashAlgorithm is missing but required.");
                 return;
             }
-            if (request.HashAlgorithm != ChannelCrypto.SignatureHashAlgorithm)
+            if (request.HashAlgorithm != suite.SignatureHashAlgorithm)
             {
-                context.AddFailure($"HashAlgorithm must be {ChannelCrypto.SignatureHashAlgorithm}.");
+                context.AddFailure($"HashAlgorithm must be {suite.SignatureHashAlgorithm}.");
                 return;
             }
             if (string.IsNullOrWhiteSpace(request.EncryptionPublicKeySignatureAsBase64))
@@ -130,8 +164,9 @@ public sealed class PublicKeysRegistrationRequestValidatorV1 : AbstractValidator
 public sealed class SignedPayloadRequestValidatorV1 : AbstractValidator<SignedWebBrowserPayloadRequest>
 {
     /// <summary>Creates the validator.</summary>
-    public SignedPayloadRequestValidatorV1(IChannelSessionStore sessionStore, TimestampFreshness freshness)
+    public SignedPayloadRequestValidatorV1(IChannelSessionStore sessionStore, TimestampFreshness freshness, IOptions<SignedChannelOptions> channelOptions)
     {
+        var allowedSuites = channelOptions.Value.AllowedSuites;
         RuleFor(signedPayloadRequest => signedPayloadRequest).CustomAsync(async (signedPayloadRequest, context, _) =>
         {
             WebBrowserMessagePayloadRequest messagePayloadRequest;
@@ -168,6 +203,18 @@ public sealed class SignedPayloadRequestValidatorV1 : AbstractValidator<SignedWe
                     {
                         ErrorCode = StatusCodes.Status401Unauthorized.ToString(),
                         ErrorMessage = "Session not found"
+                    });
+                    return;
+                }
+
+                // A session from before suites existed, or on a suite the host has switched off:
+                // answered like a missing session, so the browser registers again on a current suite.
+                if (sessionInfo!.Suite is null || !allowedSuites.Contains(sessionInfo.Suite))
+                {
+                    context.AddFailure(new ValidationFailure
+                    {
+                        ErrorCode = StatusCodes.Status401Unauthorized.ToString(),
+                        ErrorMessage = "Session suite not allowed"
                     });
                     return;
                 }

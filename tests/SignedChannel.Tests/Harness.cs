@@ -220,6 +220,14 @@ public sealed class TestBrowser
     /// <summary>The <c>kty</c> of the registered encryption JWK. A browser's <c>exportKey("jwk")</c> always sets "RSA".</summary>
     public string? EncryptionKeyType { get; set; } = "RSA";
 
+    /// <summary>The <c>alg</c> of the registered encryption JWK; the suite requires RSA-OAEP-256.</summary>
+    public string EncryptionAlgorithm { get; set; } = "RSA-OAEP-256";
+
+    /// <summary>The suite named inside the signed handshake blob; null leaves it out.</summary>
+    public string? Suite { get; set; } = ChannelSuites.Sc2.Id;
+
+    private readonly string _signingCurve;
+
     private readonly TestChannelHost _host;
     private readonly ECDsa _signingKey;
     private readonly RSA _encryptionKey;
@@ -232,11 +240,17 @@ public sealed class TestBrowser
         public string? Value { get; set; }
     }
 
-    public TestBrowser(TestChannelHost host, string connectionId, TestBrowser? sameSessionAs = null, CookieJar? sameBrowserAs = null, int rsaKeySize = 2048)
+    public TestBrowser(TestChannelHost host, string connectionId, TestBrowser? sameSessionAs = null, CookieJar? sameBrowserAs = null, int rsaKeySize = 2048, string signingCurve = "P-384")
     {
         _host = host;
         ConnectionId = connectionId;
-        _signingKey = sameSessionAs?._signingKey ?? ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        _signingCurve = sameSessionAs?._signingCurve ?? signingCurve;
+        _signingKey = sameSessionAs?._signingKey ?? ECDsa.Create(_signingCurve switch
+        {
+            "P-256" => ECCurve.NamedCurves.nistP256,
+            "P-521" => ECCurve.NamedCurves.nistP521,
+            _ => ECCurve.NamedCurves.nistP384
+        });
         _encryptionKey = sameSessionAs?._encryptionKey ?? RSA.Create(rsaKeySize);
         SessionId = sameSessionAs?.SessionId ?? string.Empty;
         _cookies = sameSessionAs?._cookies ?? sameBrowserAs ?? new CookieJar();
@@ -289,7 +303,7 @@ public sealed class TestBrowser
         var verifyingKey = ChannelCrypto.Serialize(new SignVerifyPublicKey
         {
             Kty = "EC",
-            Crv = "P-384",
+            Crv = _signingCurve,
             X = Base64Url(ec.Q.X!),
             Y = Base64Url(ec.Q.Y!),
             KeyOps = ["verify"]
@@ -299,13 +313,13 @@ public sealed class TestBrowser
         var encryptionKey = ChannelCrypto.Serialize(new EncryptDecryptPublicKey
         {
             Kty = EncryptionKeyType,
-            Algorithm = "RSA-OAEP-256",
+            Algorithm = EncryptionAlgorithm,
             E = Base64Url(rsa.Exponent!),
             N = Base64Url(rsa.Modulus!),
             KeyOps = ["encrypt"]
         });
 
-        var signedBlob = ChannelCrypto.Serialize(new EncryptionPublicKeyWithTimestampRequest(encryptionKey, DateTimeOffset.UtcNow));
+        var signedBlob = ChannelCrypto.Serialize(new EncryptionPublicKeyWithTimestampRequest(encryptionKey, DateTimeOffset.UtcNow, Suite));
         using var register = new HttpRequestMessage(HttpMethod.Post, "/api/session/register")
         {
             Content = JsonContent.Create(new SessionPublicKeysRegistrationRequest(
@@ -385,8 +399,9 @@ public sealed class TestBrowser
         return body;
     }
 
+    /// <summary>Opens a hybrid envelope (handshake answer or push), as the browser client does.</summary>
     public string Decrypt(string encryptedBase64) =>
-        Encoding.UTF8.GetString(_encryptionKey.Decrypt(Convert.FromBase64String(encryptedBase64), RSAEncryptionPadding.OaepSHA256));
+        Encoding.UTF8.GetString(HybridEnvelope.Open(_encryptionKey, RSAEncryptionPadding.OaepSHA256, Convert.FromBase64String(encryptedBase64)));
 
     public string Sign(string message) =>
         Convert.ToBase64String(_signingKey.SignData(Encoding.UTF8.GetBytes(message), new HashAlgorithmName(HashAlgorithm.Replace("-", ""))));

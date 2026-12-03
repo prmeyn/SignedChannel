@@ -56,9 +56,11 @@ Names starting `Channel.` are the protocol's own; don't use them for instruction
 
 ## Key storage
 
-Each tab's session has two private keys: ECDSA P-384 for signing requests, and RSA-OAEP for decrypting pushes.
-Both are generated **non-extractable**. Scripts on the page, an XSS payload included, can use them in place
-but can't read the key material out.
+Each tab's session has two private keys: ECDSA P-384 for signing requests, and RSA-OAEP for unwrapping the
+per-message AES-256-GCM key of each push (suite `"sc2"`, exported as `CHANNEL_SUITE`). Both are generated
+**non-extractable**, and the RSA key can only unwrap keys. Each AES key is unwrapped straight into a
+non-extractable `CryptoKey`, so scripts on the page, an XSS payload included, can use the keys in place but
+can't read any key material out.
 
 - The `CryptoKey` objects are stored in IndexedDB (database `signed-channel`, store `sessionKeys`) under a
   random per-tab id. `sessionStorage` holds that id and the session id, so each tab keeps its own session.

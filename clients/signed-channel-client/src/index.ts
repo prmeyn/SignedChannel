@@ -8,7 +8,7 @@ export type { InstructionHandler } from './channel-core.js';
 export { SessionApi } from './session-api.js';
 export { SessionStore } from './session-store.js';
 export type { SessionKeys } from './session-store.js';
-export { CryptoCore } from './crypto-core.js';
+export { CryptoCore, CHANNEL_SUITE } from './crypto-core.js';
 
 // SignalR transport
 export { SignalRChannelConnection } from './signalr-connection.js';
