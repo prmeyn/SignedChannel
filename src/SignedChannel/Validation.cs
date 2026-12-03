@@ -84,15 +84,21 @@ public sealed class PublicKeysRegistrationRequestValidatorV1 : AbstractValidator
             {
                 _ = encryptDecryptPublicKey.Encrypt(Guid.NewGuid().ToString());
             }
-            catch
+            catch (Exception ex)
             {
-                context.AddFailure("Unable to Encrypt with EncryptDecryptPublicKey.");
+                // Also where a weak key (wrong kty, modulus under 2048 bits, exponent not 65537) lands.
+                context.AddFailure($"Unable to Encrypt with EncryptDecryptPublicKey: {ex.Message}");
                 return;
             }
 
             if (string.IsNullOrWhiteSpace(request.HashAlgorithm))
             {
                 context.AddFailure("HashAlgorithm is missing but required.");
+                return;
+            }
+            if (request.HashAlgorithm != ChannelCrypto.SignatureHashAlgorithm)
+            {
+                context.AddFailure($"HashAlgorithm must be {ChannelCrypto.SignatureHashAlgorithm}.");
                 return;
             }
             if (string.IsNullOrWhiteSpace(request.EncryptionPublicKeySignatureAsBase64))

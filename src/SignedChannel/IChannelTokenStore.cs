@@ -53,5 +53,5 @@ public sealed class InMemoryChannelTokenStore : IChannelTokenStore
         Task.FromResult(
             _entries.TryRemove(id, out var entry) &&
             entry.ExpiresAt > DateTimeOffset.UtcNow &&
-            entry.TokenHash == CryptoUtils.ComputeSha512Hash(token));
+            ChannelCrypto.HashesEqual(entry.TokenHash, CryptoUtils.ComputeSha512Hash(token)));
 }

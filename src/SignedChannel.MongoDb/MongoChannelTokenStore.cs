@@ -61,6 +61,6 @@ public sealed class MongoChannelTokenStore : IChannelTokenStore
         var document = await _tokens.FindOneAndDeleteAsync(d => d.Id == id);
         return document is not null &&
             document.ExpireAt >= DateTime.UtcNow &&
-            document.TokenHash == CryptoUtils.ComputeSha512Hash(token);
+            ChannelCrypto.HashesEqual(document.TokenHash, CryptoUtils.ComputeSha512Hash(token));
     }
 }

@@ -73,7 +73,7 @@ public sealed class MongoChannelInstructionStore : IChannelInstructionStore
         // able to collect it. The TTL index removes it once it expires.
         var document = await _instructions.Find(d => d.Id == messageId && d.SessionId == sessionId).FirstOrDefaultAsync();
         if (document is null || document.ExpireAt < DateTime.UtcNow ||
-            document.TokenHash != ChannelInstructionPointer.HashToken(token))
+            !ChannelCrypto.HashesEqual(document.TokenHash, ChannelInstructionPointer.HashToken(token)))
         {
             return null;
         }

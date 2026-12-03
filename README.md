@@ -263,6 +263,17 @@ breaking-change signal: a minor release can change the API, and the release note
 halves always release together under one version; pin the pair exactly (`10.2.1`, not `^10.2.0`)
 and read the release notes before moving.
 
+**10.9.0** — crypto hardening, built on PublicKeyUtils 10.2.0. The browser client already does all
+of this, so it is unaffected; other clients that speak the protocol (a companion app, a worker) may not be:
+- **SHA-512 signatures only.** The handshake answers `400` ("HashAlgorithm must be SHA-512") and the
+  dispatcher refuses any action signed with another hash. `ChannelCrypto.VerifySignature` enforces it too;
+  the value is `ChannelCrypto.SignatureHashAlgorithm`.
+- **Weak encryption keys are refused at the handshake:** the JWK must have `kty` `"RSA"`, a 2048–16384
+  bit modulus and exponent 65537. WebCrypto's `exportKey("jwk")` always includes `kty`; a hand-built JWK
+  must add it.
+- Token, instruction-pointer and cookie hashes are compared in constant time (new
+  `ChannelCrypto.HashesEqual`), in the in-memory stores and in `SignedChannel.MongoDb`.
+
 **10.8.0** — two optional dispatcher hooks, both inert unless registered. `IChannelJobRegistry`: the
 action receives the registry's cancellation token instead of the request's, the response's `jobId` is
 stamped, and a response below 100 percent complete is handed to `OnStillRunningAsync` and left

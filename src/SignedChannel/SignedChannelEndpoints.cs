@@ -235,7 +235,7 @@ public static class SignedChannelEndpoints
             if (!string.IsNullOrEmpty(userId))
             {
                 var cookieId = httpRequest.Cookies[options.SessionCookieName];
-                if (string.IsNullOrWhiteSpace(cookieId) || session!.CookieIdHash != CryptoUtils.ComputeSha512Hash(cookieId))
+                if (string.IsNullOrWhiteSpace(cookieId) || !ChannelCrypto.HashesEqual(session!.CookieIdHash, CryptoUtils.ComputeSha512Hash(cookieId)))
                 {
                     // Refused, but the cookie is left alone: it is the browser's, and the other tabs'
                     // sessions are bound to it. Deleting it here (before 10.4) let one stale tab sign
