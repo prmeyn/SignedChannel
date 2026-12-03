@@ -214,7 +214,11 @@ public sealed class TestChannelHost : IAsyncDisposable
 /// </summary>
 public sealed class TestBrowser
 {
-    private const string HashAlgorithm = "SHA-384";
+    /// <summary>Hash named on the wire and used to sign. The protocol requires SHA-512; tests change it to prove that.</summary>
+    public string HashAlgorithm { get; set; } = ChannelCrypto.SignatureHashAlgorithm;
+
+    /// <summary>The <c>kty</c> of the registered encryption JWK. A browser's <c>exportKey("jwk")</c> always sets "RSA".</summary>
+    public string? EncryptionKeyType { get; set; } = "RSA";
 
     private readonly TestChannelHost _host;
     private readonly ECDsa _signingKey;
@@ -228,12 +232,12 @@ public sealed class TestBrowser
         public string? Value { get; set; }
     }
 
-    public TestBrowser(TestChannelHost host, string connectionId, TestBrowser? sameSessionAs = null, CookieJar? sameBrowserAs = null)
+    public TestBrowser(TestChannelHost host, string connectionId, TestBrowser? sameSessionAs = null, CookieJar? sameBrowserAs = null, int rsaKeySize = 2048)
     {
         _host = host;
         ConnectionId = connectionId;
         _signingKey = sameSessionAs?._signingKey ?? ECDsa.Create(ECCurve.NamedCurves.nistP384);
-        _encryptionKey = sameSessionAs?._encryptionKey ?? RSA.Create(2048);
+        _encryptionKey = sameSessionAs?._encryptionKey ?? RSA.Create(rsaKeySize);
         SessionId = sameSessionAs?.SessionId ?? string.Empty;
         _cookies = sameSessionAs?._cookies ?? sameBrowserAs ?? new CookieJar();
 
@@ -270,6 +274,17 @@ public sealed class TestBrowser
 
     public async Task RegisterSessionAsync()
     {
+        var response = await SendRegistrationAsync();
+        response.EnsureSuccessStatusCode();
+        CaptureCookie(response);
+
+        var body = await response.Content.ReadFromJsonAsync<SessionPublicKeysRegistrationResponse>();
+        SessionId = Decrypt(body!.EncryptedSessionIdAsBase64);
+    }
+
+    /// <summary>Sends the handshake and returns the raw response, for tests that expect a refusal.</summary>
+    public async Task<HttpResponseMessage> SendRegistrationAsync()
+    {
         var ec = _signingKey.ExportParameters(includePrivateParameters: false);
         var verifyingKey = ChannelCrypto.Serialize(new SignVerifyPublicKey
         {
@@ -283,6 +298,7 @@ public sealed class TestBrowser
         var rsa = _encryptionKey.ExportParameters(includePrivateParameters: false);
         var encryptionKey = ChannelCrypto.Serialize(new EncryptDecryptPublicKey
         {
+            Kty = EncryptionKeyType,
             Algorithm = "RSA-OAEP-256",
             E = Base64Url(rsa.Exponent!),
             N = Base64Url(rsa.Modulus!),
@@ -308,12 +324,7 @@ public sealed class TestBrowser
         }
         // What a Chromium browser sends on its own fetches (Brave's user-agent is Chrome's).
         register.Headers.TryAddWithoutValidation("Sec-CH-UA", BrandsHeader);
-        var response = await _host.Client.SendAsync(register);
-        response.EnsureSuccessStatusCode();
-        CaptureCookie(response);
-
-        var body = await response.Content.ReadFromJsonAsync<SessionPublicKeysRegistrationResponse>();
-        SessionId = Decrypt(body!.EncryptedSessionIdAsBase64);
+        return await _host.Client.SendAsync(register);
     }
 
     /// <summary>Sends a signed action; returns the status code and the response body as JSON.</summary>
@@ -378,7 +389,7 @@ public sealed class TestBrowser
         Encoding.UTF8.GetString(_encryptionKey.Decrypt(Convert.FromBase64String(encryptedBase64), RSAEncryptionPadding.OaepSHA256));
 
     public string Sign(string message) =>
-        Convert.ToBase64String(_signingKey.SignData(Encoding.UTF8.GetBytes(message), HashAlgorithmName.SHA384));
+        Convert.ToBase64String(_signingKey.SignData(Encoding.UTF8.GetBytes(message), new HashAlgorithmName(HashAlgorithm.Replace("-", ""))));
 
     private void CaptureCookie(HttpResponseMessage response)
     {

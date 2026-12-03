@@ -105,7 +105,7 @@ public sealed class InMemoryChannelInstructionStore : IChannelInstructionStore
         var valid = _entries.TryGetValue(messageId, out var entry) &&
             entry.SessionId == sessionId &&
             entry.ExpiresAt > DateTimeOffset.UtcNow &&
-            entry.TokenHash == ChannelInstructionPointer.HashToken(token);
+            ChannelCrypto.HashesEqual(entry.TokenHash, ChannelInstructionPointer.HashToken(token));
         return Task.FromResult(valid ? entry!.Instruction : null);
     }
 

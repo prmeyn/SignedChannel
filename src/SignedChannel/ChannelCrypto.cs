@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Meyn.Utilities;
 using PublicKeyUtils.CryptoKeys;
@@ -19,6 +21,15 @@ public static class ChannelCrypto
     // Case-insensitive: the inner JSON is produced by different clients with different casing
     // conventions, and all of them have to land in the same records.
     private static readonly JsonSerializerOptions CaseInsensitive = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>
+    /// The only hash the channel accepts for signatures, on the handshake and on every action.
+    /// <para>
+    /// Part of the protocol: the browser client hard-codes the same value. Accepting whatever the
+    /// request names would let a client pick the weakest hash the verifier still knows.
+    /// </para>
+    /// </summary>
+    public const string SignatureHashAlgorithm = "SHA-512";
 
     /// <summary>Decodes base64 JSON into <typeparamref name="T"/>.</summary>
     /// <exception cref="InvalidOperationException">The payload decoded to null.</exception>
@@ -54,7 +65,7 @@ public static class ChannelCrypto
     /// </para>
     /// </summary>
     /// <param name="verifyingPublicKeyBase64">The session's registered verifying key.</param>
-    /// <param name="hashAlgorithm">Hash the signature was produced with.</param>
+    /// <param name="hashAlgorithm">Hash the signature was produced with; anything but <see cref="SignatureHashAlgorithm"/> fails.</param>
     /// <param name="messageAsBase64">The signed bytes, exactly as received.</param>
     /// <param name="signatureAsBase64">The signature to check.</param>
     public static bool VerifySignature(
@@ -63,7 +74,8 @@ public static class ChannelCrypto
         string messageAsBase64,
         string signatureAsBase64)
     {
-        if (string.IsNullOrEmpty(verifyingPublicKeyBase64))
+        if (string.IsNullOrEmpty(verifyingPublicKeyBase64) ||
+            !string.Equals(hashAlgorithm, SignatureHashAlgorithm, StringComparison.Ordinal))
         {
             return false;
         }
@@ -81,4 +93,12 @@ public static class ChannelCrypto
             return false;
         }
     }
+
+    /// <summary>
+    /// Compares two stored secret hashes (token, cookie) in constant time, so the time a mismatch
+    /// takes says nothing about how much of the value matched. Null on either side is a mismatch.
+    /// </summary>
+    public static bool HashesEqual(string? expected, string? actual) =>
+        expected is not null && actual is not null &&
+        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(actual));
 }
