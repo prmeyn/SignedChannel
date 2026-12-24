@@ -288,6 +288,13 @@ breaking-change signal: a minor release can change the API, and the release note
 halves always release together under one version; pin the pair exactly (`10.2.1`, not `^10.2.0`)
 and read the release notes before moving.
 
+**10.11.1** — the MongoDB stores create their indexes in the background. No protocol or API break.
+- **While the database is down,** a request waits out one timeout. The stores used to create their indexes
+  while being constructed, so requests queued for that, one full timeout each.
+- **If an index cannot be created,** the stores still work, and a warning is logged and it is tried again
+  after a minute. It used to stop them from being constructed at all.
+- A store you construct or derive yourself: pass an `ILogger` to the new constructor to get that warning.
+
 **10.11.0** — storage and several-server fixes. No protocol change.
 - **A tab is no longer dropped when its request reaches another server than its socket.** That server took
   a socket it did not hold for a closed one. A connection registered after it closed on another server is

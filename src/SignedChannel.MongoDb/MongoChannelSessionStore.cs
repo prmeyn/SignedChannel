@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDbService;
@@ -54,22 +55,71 @@ public class MongoChannelSessionStore<TRecord> : IChannelSessionStore
     /// (<see cref="SessionExpiryOptions.AbsoluteSeconds"/>). Null leaves any expiry the collection has.
     /// </param>
     public MongoChannelSessionStore(MongoService mongoService, string collectionName, TimeSpan? sessionRetention)
+        : this(mongoService, collectionName, sessionRetention, logger: null)
+    {
+    }
+
+    /// <summary>As the other constructors, and logs when an index cannot be created.</summary>
+    /// <param name="mongoService">The application's Mongo connection.</param>
+    /// <param name="collectionName">Collection to store sessions in.</param>
+    /// <param name="sessionRetention">How long after its start MongoDB deletes a session; null keeps it.</param>
+    /// <param name="logger">Where to report it. Without one nothing says that an index is missing.</param>
+    public MongoChannelSessionStore(MongoService mongoService, string collectionName, TimeSpan? sessionRetention, ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(mongoService);
         Sessions = mongoService.Database.GetCollection<TRecord>(collectionName);
         _sessionsAsBase = mongoService.Database.GetCollection<ChannelSessionRecord>(collectionName);
 
+        if (sessionRetention is { } retention)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retention, TimeSpan.Zero, nameof(sessionRetention));
+        }
+
+        _indexes = new BackgroundIndexes(
+            () => CreateIndexesAsync(sessionRetention),
+            exception => logger?.LogWarning(exception, "Unable to ensure the indexes on {Collection}; until they exist its queries read the whole collection, and a session retention is not applied.", collectionName));
+        _ = _indexes.Ensure();
+    }
+
+    private readonly BackgroundIndexes _indexes;
+
+    /// <summary>Completes when the current attempt to create the indexes has ended.</summary>
+    internal Task IndexesSettled => _indexes.Ensure();
+
+    private async Task CreateIndexesAsync(TimeSpan? sessionRetention)
+    {
+        var refused = new List<Exception>();
+
         // A browser's sessions share one cookie secret; signing out the browser finds them by it.
-        Sessions.Indexes.CreateOne(new CreateIndexModel<TRecord>(
-            Builders<TRecord>.IndexKeys.Ascending(session => session.CookieIdHash).Ascending(session => session.UserId)));
+        await TryAsync(() => Sessions.Indexes.CreateOneAsync(new CreateIndexModel<TRecord>(
+            Builders<TRecord>.IndexKeys.Ascending(session => session.CookieIdHash).Ascending(session => session.UserId))));
 
         // Every closing tab looks its session up by connection id.
-        Sessions.Indexes.CreateOne(new CreateIndexModel<TRecord>(
-            Builders<TRecord>.IndexKeys.Ascending(session => session.ConnectionIds)));
+        await TryAsync(() => Sessions.Indexes.CreateOneAsync(new CreateIndexModel<TRecord>(
+            Builders<TRecord>.IndexKeys.Ascending(session => session.ConnectionIds))));
 
         if (sessionRetention is { } retention)
         {
-            EnsureRetention(retention);
+            await TryAsync(() => EnsureRetentionAsync(retention));
+        }
+
+        if (refused.Count > 0)
+        {
+            throw new AggregateException(refused);
+        }
+
+        // An index the server refuses must not cost the others. Anything else - it cannot be reached -
+        // would only repeat.
+        async Task TryAsync(Func<Task> create)
+        {
+            try
+            {
+                await create();
+            }
+            catch (MongoCommandException exception)
+            {
+                refused.Add(exception);
+            }
         }
     }
 
@@ -78,19 +128,18 @@ public class MongoChannelSessionStore<TRecord> : IChannelSessionStore
     private const int IndexOptionsConflict = 85;
     private const int IndexKeySpecsConflict = 86;
 
-    private void EnsureRetention(TimeSpan retention)
+    private async Task EnsureRetentionAsync(TimeSpan retention)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retention, TimeSpan.Zero, "sessionRetention");
         try
         {
-            Sessions.Indexes.CreateOne(new CreateIndexModel<TRecord>(
+            await Sessions.Indexes.CreateOneAsync(new CreateIndexModel<TRecord>(
                 Builders<TRecord>.IndexKeys.Ascending(StartedAtField),
                 new CreateIndexOptions { ExpireAfter = retention }));
         }
         catch (MongoCommandException exception) when (exception.Code is IndexOptionsConflict or IndexKeySpecsConflict)
         {
             // The index exists with another retention, which MongoDB only changes this way.
-            Sessions.Database.RunCommand<BsonDocument>(new BsonDocument
+            await Sessions.Database.RunCommandAsync<BsonDocument>(new BsonDocument
             {
                 { "collMod", Sessions.CollectionNamespace.CollectionName },
                 { "index", new BsonDocument
@@ -116,6 +165,7 @@ public class MongoChannelSessionStore<TRecord> : IChannelSessionStore
     public virtual Task CreateAsync(ChannelSessionRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
+        _ = _indexes.Ensure();
 
         // Written through the base-typed handle rather than cast: see _sessionsAsBase. A derived
         // instance still serializes as its own type when one is passed.
@@ -218,6 +268,12 @@ public class MongoChannelSessionStore : MongoChannelSessionStore<ChannelSessionR
     /// <inheritdoc cref="MongoChannelSessionStore{TRecord}(MongoService, string, TimeSpan?)"/>
     public MongoChannelSessionStore(MongoService mongoService, string collectionName, TimeSpan? sessionRetention)
         : base(mongoService, collectionName, sessionRetention)
+    {
+    }
+
+    /// <inheritdoc cref="MongoChannelSessionStore{TRecord}(MongoService, string, TimeSpan?, ILogger?)"/>
+    public MongoChannelSessionStore(MongoService mongoService, string collectionName, TimeSpan? sessionRetention, ILogger? logger)
+        : base(mongoService, collectionName, sessionRetention, logger)
     {
     }
 }

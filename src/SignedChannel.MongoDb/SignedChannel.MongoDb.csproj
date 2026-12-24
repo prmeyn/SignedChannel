@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SignedChannel.MongoDb.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../SignedChannel/SignedChannel.csproj" />
   </ItemGroup>
 

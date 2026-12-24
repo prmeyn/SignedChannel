@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.Driver;
 using MongoDbService;
@@ -32,21 +33,36 @@ public sealed class MongoChannelInstructionStore : IChannelInstructionStore
     }
 
     private readonly IMongoCollection<InstructionDocument> _instructions;
+    private readonly BackgroundIndexes _indexes;
 
     /// <summary>Creates the store over the configured Mongo connection.</summary>
     public MongoChannelInstructionStore(MongoService mongoService, string collectionName = DefaultCollectionName)
+        : this(mongoService, collectionName, logger: null)
+    {
+    }
+
+    /// <summary>As the other constructor, and logs when the expiry index cannot be created.</summary>
+    public MongoChannelInstructionStore(MongoService mongoService, string collectionName, ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(mongoService);
         _instructions = mongoService.Database.GetCollection<InstructionDocument>(collectionName);
-        _instructions.Indexes.CreateOne(new CreateIndexModel<InstructionDocument>(
-            Builders<InstructionDocument>.IndexKeys.Ascending(document => document.ExpireAt),
-            new CreateIndexOptions { ExpireAfter = TimeSpan.Zero }));
+        // It only cleans up: expiry is checked whenever a document is used.
+        _indexes = new BackgroundIndexes(
+            () => _instructions.Indexes.CreateOneAsync(new CreateIndexModel<InstructionDocument>(
+                Builders<InstructionDocument>.IndexKeys.Ascending(document => document.ExpireAt),
+                new CreateIndexOptions { ExpireAfter = TimeSpan.Zero })),
+            exception => logger?.LogWarning(exception, "Unable to ensure the expiry index on {Collection}; until it exists expired instructions are not being deleted. They are still refused.", collectionName));
+        _ = _indexes.Ensure();
     }
+
+    /// <summary>Completes when the current attempt to create the index has ended.</summary>
+    internal Task IndexesSettled => _indexes.Ensure();
 
     /// <inheritdoc />
     public async Task<string> StoreAsync(string sessionId, ChannelInstruction instruction, TimeSpan validity)
     {
         ArgumentNullException.ThrowIfNull(instruction);
+        _ = _indexes.Ensure();
 
         var (messageId, token) = ChannelInstructionPointer.Create();
         await _instructions.InsertOneAsync(new InstructionDocument
