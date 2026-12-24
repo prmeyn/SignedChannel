@@ -288,6 +288,8 @@ breaking-change signal: a minor release can change the API, and the release note
 halves always release together under one version; pin the pair exactly (`10.2.1`, not `^10.2.0`)
 and read the release notes before moving.
 
+**10.11.2** — MongoDbService 10.3.7. No other change.
+
 **10.11.1** — the MongoDB stores create their indexes in the background. No protocol or API break.
 - **While the database is down,** a request waits out one timeout. The stores used to create their indexes
   while being constructed, so requests queued for that, one full timeout each.
