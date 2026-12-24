@@ -240,7 +240,7 @@ public sealed class TestBrowser
         public string? Value { get; set; }
     }
 
-    public TestBrowser(TestChannelHost host, string connectionId, TestBrowser? sameSessionAs = null, CookieJar? sameBrowserAs = null, int rsaKeySize = 2048, string signingCurve = "P-384")
+    public TestBrowser(TestChannelHost host, string connectionId, TestBrowser? sameSessionAs = null, CookieJar? sameBrowserAs = null, int rsaKeySize = 2048, string signingCurve = "P-384", bool socketIsHere = true)
     {
         _host = host;
         ConnectionId = connectionId;
@@ -255,8 +255,11 @@ public sealed class TestBrowser
         SessionId = sameSessionAs?.SessionId ?? string.Empty;
         _cookies = sameSessionAs?._cookies ?? sameBrowserAs ?? new CookieJar();
 
-        // A live socket, as the hub would have recorded it on connect.
-        host.Services.GetRequiredService<ConnectionRegistry>().Add(connectionId);
+        // A live socket, as the hub would have recorded it on connect — on the server that holds it.
+        if (socketIsHere)
+        {
+            host.Services.GetRequiredService<ConnectionRegistry>().Add(connectionId);
+        }
     }
 
     /// <summary>The <c>Sec-CH-UA</c> client hint every registration sends.</summary>
@@ -270,6 +273,9 @@ public sealed class TestBrowser
 
     /// <summary>A second tab of the same session, on its own connection.</summary>
     public TestBrowser OpenAnotherTab() => new(_host, NewConnectionId(), this);
+
+    /// <summary>The same tab, its socket still on this server, with its HTTP requests reaching another one.</summary>
+    public TestBrowser RequestsReach(TestChannelHost otherServer) => new(otherServer, ConnectionId, this, socketIsHere: false);
 
     /// <summary>A new tab in the same browser: its own keys and session, the browser's cookies.</summary>
     public async Task<TestBrowser> OpenNewSessionInSameBrowserAsync()

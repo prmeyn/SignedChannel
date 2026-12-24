@@ -80,8 +80,9 @@ internal sealed class RegisterAction : ISecureWebBrowserAction<MessageWebBrowser
 
         // The register-vs-disconnect race: if the socket died while this request was in flight, its
         // disconnect already ran and found nothing to remove. Undo what was just added, or the dead
-        // connection counts forever.
-        if (!_registry.IsLive(signalRConnectionId))
+        // connection counts forever. Only for a socket that closed HERE: one this server never held is
+        // usually alive on another server, which looks again itself if it closed there (PresenceHub).
+        if (_registry.ClosedHere(signalRConnectionId))
         {
             await _sessions.RemoveConnectionIdAsync(signalRConnectionId);
             if (observer is not null)
