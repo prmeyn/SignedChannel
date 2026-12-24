@@ -17,7 +17,10 @@ public interface IChannelSessionStore
     /// <summary>Stores a newly registered session.</summary>
     Task CreateAsync(ChannelSessionRecord record);
 
-    /// <summary>Attaches a SignalR connection to the session. Idempotent.</summary>
+    /// <summary>
+    /// Attaches a SignalR connection to the session. Idempotent. A store may keep only a session's
+    /// newest connections: those of a server that crashed are never reported closed.
+    /// </summary>
     Task AddConnectionIdAsync(string sessionId, string connectionId);
 
     /// <summary>
@@ -30,6 +33,10 @@ public interface IChannelSessionStore
     /// Drops connection ids now known to be dead. A process restart leaves recorded connections
     /// that will never receive a disconnect event, so liveness has to be healed rather than
     /// trusted.
+    /// <para>
+    /// The channel does not call this: which connections died with a server is known only to a host that
+    /// records who holds them (<see cref="IPresenceObserver"/>). Call it from that host's own clean-up.
+    /// </para>
     /// </summary>
     Task PruneConnectionIdsAsync(string sessionId, IReadOnlyCollection<string> deadConnectionIds);
 

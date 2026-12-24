@@ -142,7 +142,20 @@ public static class SignedChannelEndpoints
             });
 
             var encryptionPublicKey = ChannelCrypto.Deserialize<EncryptDecryptPublicKey>(encryptionRequest.EncryptionPublicKeyBase64);
-            await sessionStore.CreateAsync(record);
+            try
+            {
+                await sessionStore.CreateAsync(record);
+            }
+            catch (Exception)
+            {
+                // The same handshake sent twice at once: both passed the check above, and the store took
+                // only one. Asking again tells that from a store that failed, whatever it throws.
+                if (await sessionStore.GetByIdAsync(sessionId) is not null)
+                {
+                    return Results.StatusCode(StatusCodes.Status409Conflict);
+                }
+                throw;
+            }
 
             // Encrypted to the browser's own key: the session id is established without ever
             // appearing in the clear on the wire.

@@ -257,12 +257,46 @@ Register any of these and the channel calls them; leave them out and it does not
 | `IChannelJobRegistry` | each action as a cancellable job — its token outlives the request, for work that reports `percentageComplete` below 100 |
 | `IChannelRateLimiter` | each registration (`browser:{webBrowserId}`) and action (`session:{sessionId}`) — refuse with 429 |
 
+## Running several servers
+
+- **Shared storage:** `AddSignedChannelMongoDb()`, or shared stores of your own.
+- **A SignalR backplane** (Redis, for example), so a push reaches the server holding the browser's socket.
+- **Sticky sessions,** so all of a browser's requests reach one server. SignalR itself needs this to open
+  a connection, unless every client uses WebSockets with `skipNegotiation`. A signed request may reach any server.
+
+A server that crashes never reports its connections closed, so their ids stay on their sessions
+(`ConnectionIds`; the MongoDB store keeps the newest 50). If you count them, record which server holds
+each connection (`IPresenceObserver`) and call `PruneConnectionIdsAsync` when one stops responding.
+
+## How long sessions are kept
+
+Sessions stay in MongoDB until you delete them. To have MongoDB do it, pass how long after its start a
+session goes. That must be longer than a session can last (`SessionExpiry:AbsoluteSeconds`, 8 hours by default):
+
+```csharp
+builder.Services.AddSignedChannelMongoDb(sessionRetention: TimeSpan.FromDays(30));
+```
+
+A store derived from `MongoChannelSessionStore<TRecord>` passes it to the base constructor. Calling the
+registration without a retention later leaves an expiry that is already on the collection; drop the
+`StartDateTimeOffset.DateTime` index to stop it.
+
 ## Versioning
 
 The major version follows the .NET version it targets (10.x is .NET 10), so it is **not** a
 breaking-change signal: a minor release can change the API, and the release notes say so. Both
 halves always release together under one version; pin the pair exactly (`10.2.1`, not `^10.2.0`)
 and read the release notes before moving.
+
+**10.11.0** — storage and several-server fixes. No protocol change.
+- **A tab is no longer dropped when its request reaches another server than its socket.** That server took
+  a socket it did not hold for a closed one. A connection registered after it closed on another server is
+  removed about 30 seconds later.
+- **`SignInAsync` returns false** when the session is signed out while signing in. It used to return true
+  and announce a sign-in that had not happened.
+- **Two identical handshakes sent together** answer `201` and `409`, not `201` and `500`.
+- **MongoDB:** an index for looking up a closing connection, created at first use; a session keeps its
+  newest 50 connections; optional `sessionRetention` (off by default).
 
 **10.10.0** — **protocol change: update the npm client and the NuGet packages together**; a 10.9
 browser cannot register with a 10.10 server, nor the other way round. Built on PublicKeyUtils 10.3.0.

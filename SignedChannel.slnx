@@ -4,6 +4,7 @@
     <Project Path="src/SignedChannel.MongoDb/SignedChannel.MongoDb.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/SignedChannel.MongoDb.Tests/SignedChannel.MongoDb.Tests.csproj" />
     <Project Path="tests/SignedChannel.Tests/SignedChannel.Tests.csproj" />
   </Folder>
 </Solution>

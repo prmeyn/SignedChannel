@@ -53,6 +53,20 @@ public class ChannelSessionService
         }
 
         await _sessions.SetUserIdAsync(sessionId, userId);
+
+        // The store refuses a session that was signed out since the check above, without saying so.
+        // Reporting a sign-in then would have the host carry on with a session that is over.
+        session = await _sessions.GetByIdAsync(sessionId);
+        if (session is null)
+        {
+            return false;
+        }
+        if (session.LogoutDateTimeOffset is not null)
+        {
+            await _push.SendToSessionAsync(sessionId, ChannelNames.SignedOutPush, payload: null, expiry);
+            return false;
+        }
+
         await _push.SendToSessionAsync(sessionId, ChannelNames.SignedInPush, payload: null, expiry);
         return true;
     }

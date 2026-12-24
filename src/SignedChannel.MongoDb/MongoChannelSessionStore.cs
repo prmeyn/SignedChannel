@@ -1,3 +1,4 @@
+using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDbService;
 
@@ -38,6 +39,21 @@ public class MongoChannelSessionStore<TRecord> : IChannelSessionStore
     /// <param name="mongoService">The application's Mongo connection.</param>
     /// <param name="collectionName">Collection to store sessions in.</param>
     public MongoChannelSessionStore(MongoService mongoService, string collectionName = DefaultCollectionName)
+        : this(mongoService, collectionName, sessionRetention: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates the store, and has MongoDB delete each session <paramref name="sessionRetention"/> after
+    /// it started. Without it sessions are kept until the application deletes them.
+    /// </summary>
+    /// <param name="mongoService">The application's Mongo connection.</param>
+    /// <param name="collectionName">Collection to store sessions in.</param>
+    /// <param name="sessionRetention">
+    /// Counted from the start of the session, so it must be longer than a session can last
+    /// (<see cref="SessionExpiryOptions.AbsoluteSeconds"/>). Null leaves any expiry the collection has.
+    /// </param>
+    public MongoChannelSessionStore(MongoService mongoService, string collectionName, TimeSpan? sessionRetention)
     {
         ArgumentNullException.ThrowIfNull(mongoService);
         Sessions = mongoService.Database.GetCollection<TRecord>(collectionName);
@@ -46,10 +62,51 @@ public class MongoChannelSessionStore<TRecord> : IChannelSessionStore
         // A browser's sessions share one cookie secret; signing out the browser finds them by it.
         Sessions.Indexes.CreateOne(new CreateIndexModel<TRecord>(
             Builders<TRecord>.IndexKeys.Ascending(session => session.CookieIdHash).Ascending(session => session.UserId)));
+
+        // Every closing tab looks its session up by connection id.
+        Sessions.Indexes.CreateOne(new CreateIndexModel<TRecord>(
+            Builders<TRecord>.IndexKeys.Ascending(session => session.ConnectionIds)));
+
+        if (sessionRetention is { } retention)
+        {
+            EnsureRetention(retention);
+        }
+    }
+
+    // A DateTimeOffset is stored as a document, and a TTL index needs the BSON date inside it.
+    private const string StartedAtField = $"{nameof(ChannelSessionRecord.StartDateTimeOffset)}.DateTime";
+    private const int IndexOptionsConflict = 85;
+    private const int IndexKeySpecsConflict = 86;
+
+    private void EnsureRetention(TimeSpan retention)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retention, TimeSpan.Zero, "sessionRetention");
+        try
+        {
+            Sessions.Indexes.CreateOne(new CreateIndexModel<TRecord>(
+                Builders<TRecord>.IndexKeys.Ascending(StartedAtField),
+                new CreateIndexOptions { ExpireAfter = retention }));
+        }
+        catch (MongoCommandException exception) when (exception.Code is IndexOptionsConflict or IndexKeySpecsConflict)
+        {
+            // The index exists with another retention, which MongoDB only changes this way.
+            Sessions.Database.RunCommand<BsonDocument>(new BsonDocument
+            {
+                { "collMod", Sessions.CollectionNamespace.CollectionName },
+                { "index", new BsonDocument
+                    {
+                        { "keyPattern", new BsonDocument(StartedAtField, 1) },
+                        { "expireAfterSeconds", (long)retention.TotalSeconds }
+                    }
+                }
+            });
+        }
     }
 
     /// <summary>Collection sessions are stored in unless another name is given.</summary>
     public const string DefaultCollectionName = "webBrowserSessions";
+
+    private const int MaximumConnectionIds = 50;
 
     /// <inheritdoc />
     public virtual async Task<ChannelSessionRecord?> GetByIdAsync(string sessionId) =>
@@ -70,8 +127,12 @@ public class MongoChannelSessionStore<TRecord> : IChannelSessionStore
     /// <inheritdoc />
     public virtual Task AddConnectionIdAsync(string sessionId, string connectionId)
     {
-        var update = Builders<TRecord>.Update.AddToSet(session => session.ConnectionIds, connectionId);
-        return Sessions.UpdateOneAsync(session => session.Id == sessionId, update);
+        // Added only if absent, and only the newest are kept: connections of a server that crashed are
+        // never reported closed, and the id comes from the browser.
+        var filter = Builders<TRecord>.Filter;
+        return Sessions.UpdateOneAsync(
+            filter.Eq(session => session.Id, sessionId) & filter.Not(filter.AnyEq(session => session.ConnectionIds, connectionId)),
+            Builders<TRecord>.Update.PushEach(session => session.ConnectionIds, [connectionId], slice: -MaximumConnectionIds));
     }
 
     /// <inheritdoc />
@@ -151,6 +212,12 @@ public class MongoChannelSessionStore : MongoChannelSessionStore<ChannelSessionR
     /// <summary>Creates the store over the configured Mongo connection.</summary>
     public MongoChannelSessionStore(MongoService mongoService, string collectionName = DefaultCollectionName)
         : base(mongoService, collectionName)
+    {
+    }
+
+    /// <inheritdoc cref="MongoChannelSessionStore{TRecord}(MongoService, string, TimeSpan?)"/>
+    public MongoChannelSessionStore(MongoService mongoService, string collectionName, TimeSpan? sessionRetention)
+        : base(mongoService, collectionName, sessionRetention)
     {
     }
 }

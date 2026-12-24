@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using MongoDB.Bson.Serialization;
 
 namespace SignedChannel.MongoDb;
@@ -38,6 +39,39 @@ public static class SignedChannelMongoDbExtensions
             new MongoChannelSessionStore(
                 serviceProvider.GetRequiredService<MongoDbService.MongoService>(),
                 collectionName));
+
+        return services.AddSignedChannelMongoDbEphemeralStores();
+    }
+
+    /// <summary>
+    /// As <see cref="AddSignedChannelMongoDb(IServiceCollection, string)"/>, and has MongoDB delete each
+    /// session <paramref name="sessionRetention"/> after it started. The other overload keeps them until
+    /// the application deletes them.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="sessionRetention">
+    /// Longer than a session can last (<see cref="SessionExpiryOptions.AbsoluteSeconds"/>, 8 hours by
+    /// default), or creating the store throws.
+    /// </param>
+    /// <param name="collectionName">Collection to store sessions in.</param>
+    public static IServiceCollection AddSignedChannelMongoDb(
+        this IServiceCollection services,
+        TimeSpan sessionRetention,
+        string collectionName = MongoChannelSessionStore.DefaultCollectionName)
+    {
+        RegisterSessionClassMap();
+
+        services.AddSingleton<IChannelSessionStore>(serviceProvider =>
+        {
+            var longest = TimeSpan.FromSeconds(serviceProvider.GetRequiredService<IOptions<SessionExpiryOptions>>().Value.AbsoluteSeconds);
+            if (sessionRetention <= longest)
+            {
+                throw new InvalidOperationException(
+                    $"A session retention of {sessionRetention} would delete sessions still in use: they can last {longest}.");
+            }
+            return new MongoChannelSessionStore(
+                serviceProvider.GetRequiredService<MongoDbService.MongoService>(), collectionName, sessionRetention);
+        });
 
         return services.AddSignedChannelMongoDbEphemeralStores();
     }

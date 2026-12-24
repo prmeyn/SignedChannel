@@ -19,15 +19,41 @@ namespace SignedChannel;
 public sealed class ConnectionRegistry
 {
     private readonly ConcurrentDictionary<string, byte> _live = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _closed = new();
+
+    /// <summary>How long after a connection closed a registration for it can still arrive.</summary>
+    internal TimeSpan LateRegistrationWindow { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Records a connection as live.</summary>
     public void Add(string connectionId) => _live.TryAdd(connectionId, 0);
 
     /// <summary>Records a connection as gone.</summary>
-    public void Remove(string connectionId) => _live.TryRemove(connectionId, out _);
+    public void Remove(string connectionId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (id, closedAt) in _closed)
+        {
+            if (now - closedAt > LateRegistrationWindow)
+            {
+                _closed.TryRemove(id, out _);
+            }
+        }
+        // Marked closed before it stops being live, so nobody sees it as neither.
+        _closed[connectionId] = now;
+        _live.TryRemove(connectionId, out _);
+    }
 
-    /// <summary>Whether this connection is live in this process.</summary>
+    /// <summary>
+    /// Whether this connection is live in this process. False says nothing about a connection held by
+    /// another server.
+    /// </summary>
     public bool IsLive(string connectionId) => _live.ContainsKey(connectionId);
+
+    /// <summary>
+    /// Whether this process saw the connection close, a moment ago. Unlike "not live here", that is
+    /// proof it is gone: with several servers a request can reach one that does not hold the socket.
+    /// </summary>
+    internal bool ClosedHere(string connectionId) => _closed.ContainsKey(connectionId);
 }
 
 /// <summary>
@@ -100,6 +126,13 @@ public class PresenceHub : Hub
             Context.ConnectionId, session?.Id ?? "none",
             exception is null ? string.Empty : $" after {exception.GetType().Name}");
 
+        if (session is null)
+        {
+            // Nothing held it yet. If its registration is still on its way to another server, that
+            // server cannot know the socket is gone and will record it, so look once more.
+            _ = RemoveIfRegisteredLateAsync(Context.ConnectionId);
+        }
+
         if (!string.IsNullOrEmpty(session?.UserId))
         {
             var notifier = _serviceProvider.GetService<IConnectionChangeNotifier>();
@@ -112,6 +145,23 @@ public class PresenceHub : Hub
         }
 
         await base.OnDisconnectedAsync(exception);
+    }
+
+    /// <summary>Detached: uses only the store and logger, which outlive the hub instance.</summary>
+    private async Task RemoveIfRegisteredLateAsync(string connectionId)
+    {
+        try
+        {
+            await Task.Delay(_registry.LateRegistrationWindow);
+            if (await _sessions.RemoveConnectionIdAsync(connectionId) is { } session)
+            {
+                _logger.LogInformation("Presence removed {ConnectionId}, registered on session {SessionId} after it closed", connectionId, session.Id);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not check for a late registration of {ConnectionId}", connectionId);
+        }
     }
 }
 
