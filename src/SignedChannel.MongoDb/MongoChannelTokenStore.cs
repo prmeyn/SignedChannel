@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Meyn.Utilities;
+using Microsoft.Extensions.Logging;
 using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.Driver;
 using MongoDbService;
@@ -27,20 +28,35 @@ public sealed class MongoChannelTokenStore : IChannelTokenStore
     }
 
     private readonly IMongoCollection<TokenDocument> _tokens;
+    private readonly BackgroundIndexes _indexes;
 
     /// <summary>Creates the store over the configured Mongo connection.</summary>
     public MongoChannelTokenStore(MongoService mongoService, string collectionName = DefaultCollectionName)
+        : this(mongoService, collectionName, logger: null)
+    {
+    }
+
+    /// <summary>As the other constructor, and logs when the expiry index cannot be created.</summary>
+    public MongoChannelTokenStore(MongoService mongoService, string collectionName, ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(mongoService);
         _tokens = mongoService.Database.GetCollection<TokenDocument>(collectionName);
-        _tokens.Indexes.CreateOne(new CreateIndexModel<TokenDocument>(
-            Builders<TokenDocument>.IndexKeys.Ascending(document => document.ExpireAt),
-            new CreateIndexOptions { ExpireAfter = TimeSpan.Zero }));
+        // It only cleans up: expiry is checked whenever a document is used.
+        _indexes = new BackgroundIndexes(
+            () => _tokens.Indexes.CreateOneAsync(new CreateIndexModel<TokenDocument>(
+                Builders<TokenDocument>.IndexKeys.Ascending(document => document.ExpireAt),
+                new CreateIndexOptions { ExpireAfter = TimeSpan.Zero })),
+            exception => logger?.LogWarning(exception, "Unable to ensure the expiry index on {Collection}; until it exists expired tokens are not being deleted. They are still refused.", collectionName));
+        _ = _indexes.Ensure();
     }
+
+    /// <summary>Completes when the current attempt to create the index has ended.</summary>
+    internal Task IndexesSettled => _indexes.Ensure();
 
     /// <inheritdoc />
     public async Task<string> GenerateAsync(string id, TimeSpan validity)
     {
+        _ = _indexes.Ensure();
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var document = new TokenDocument
         {

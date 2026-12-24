@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson.Serialization;
 
@@ -38,7 +39,9 @@ public static class SignedChannelMongoDbExtensions
         services.AddSingleton<IChannelSessionStore>(serviceProvider =>
             new MongoChannelSessionStore(
                 serviceProvider.GetRequiredService<MongoDbService.MongoService>(),
-                collectionName));
+                collectionName,
+                sessionRetention: null,
+                serviceProvider.GetService<ILogger<MongoChannelSessionStore>>()));
 
         return services.AddSignedChannelMongoDbEphemeralStores();
     }
@@ -70,7 +73,8 @@ public static class SignedChannelMongoDbExtensions
                     $"A session retention of {sessionRetention} would delete sessions still in use: they can last {longest}.");
             }
             return new MongoChannelSessionStore(
-                serviceProvider.GetRequiredService<MongoDbService.MongoService>(), collectionName, sessionRetention);
+                serviceProvider.GetRequiredService<MongoDbService.MongoService>(), collectionName, sessionRetention,
+                serviceProvider.GetService<ILogger<MongoChannelSessionStore>>());
         });
 
         return services.AddSignedChannelMongoDbEphemeralStores();
@@ -94,13 +98,15 @@ public static class SignedChannelMongoDbExtensions
         services.AddSingleton<IChannelInstructionStore>(serviceProvider =>
             new MongoChannelInstructionStore(
                 serviceProvider.GetRequiredService<MongoDbService.MongoService>(),
-                instructionCollectionName));
+                instructionCollectionName,
+                serviceProvider.GetService<ILogger<MongoChannelInstructionStore>>()));
 
         services.RemoveAll<IChannelTokenStore>();
         services.AddSingleton<IChannelTokenStore>(serviceProvider =>
             new MongoChannelTokenStore(
                 serviceProvider.GetRequiredService<MongoDbService.MongoService>(),
-                tokenCollectionName));
+                tokenCollectionName,
+                serviceProvider.GetService<ILogger<MongoChannelTokenStore>>()));
 
         return services;
     }

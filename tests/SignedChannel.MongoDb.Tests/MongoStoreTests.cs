@@ -14,6 +14,8 @@ public sealed class MongoStoreTests : IAsyncLifetime
 {
     private readonly string _databaseName = "SignedChannelTestDb_" + Guid.NewGuid().ToString("N");
     private readonly List<ServiceProvider> _servers = [];
+    /// <summary>Servers whose stores cannot be built, so clean-up must not ask for them.</summary>
+    private readonly List<ServiceProvider> _refused = [];
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
@@ -25,9 +27,21 @@ public sealed class MongoStoreTests : IAsyncLifetime
         {
             var mongo = server.GetRequiredService<MongoService>();
             await mongo.ConnectionRecorded;
+            // Index creation still running would bring the database back after the drop.
+            if (!_refused.Contains(server))
+            {
+                await SettledAsync(server);
+            }
             await mongo.MongoClient.DropDatabaseAsync(_databaseName);
             await server.DisposeAsync();
         }
+    }
+
+    private static async Task SettledAsync(IServiceProvider server)
+    {
+        await ((server.GetService<IChannelSessionStore>() as MongoChannelSessionStore)?.IndexesSettled ?? Task.CompletedTask);
+        await ((server.GetService<IChannelTokenStore>() as MongoChannelTokenStore)?.IndexesSettled ?? Task.CompletedTask);
+        await ((server.GetService<IChannelInstructionStore>() as MongoChannelInstructionStore)?.IndexesSettled ?? Task.CompletedTask);
     }
 
     private ServiceProvider NewServer(Action<IServiceCollection>? register = null)
@@ -71,6 +85,7 @@ public sealed class MongoStoreTests : IAsyncLifetime
     {
         var store = NewStore();
         await store.CreateAsync(NewSession(connections: "c1"));
+        await SettledAsync(_servers[0]);
 
         var plan = await _servers[0].GetRequiredService<MongoService>().Database.RunCommandAsync<BsonDocument>(new BsonDocument
         {
@@ -81,6 +96,21 @@ public sealed class MongoStoreTests : IAsyncLifetime
         var winning = plan["queryPlanner"]["winningPlan"].ToJson();
         Assert.Contains("IXSCAN", winning);
         Assert.DoesNotContain("COLLSCAN", winning);
+    }
+
+    [Fact]
+    public async Task One_refused_index_does_not_cost_the_others()
+    {
+        var database = NewServer(_ => { }).GetRequiredService<MongoService>().Database;
+        // The first index's own name, on another field, so MongoDB refuses that one.
+        await database.GetCollection<BsonDocument>("webBrowserSessions").Indexes.CreateOneAsync(
+            new CreateIndexModel<BsonDocument>(new BsonDocument("Other", 1), new CreateIndexOptions { Name = "CookieIdHash_1_UserId_1" }), cancellationToken: Cancel);
+
+        NewStore(s => s.AddSignedChannelMongoDb(TimeSpan.FromDays(7)));
+
+        Assert.Equal(7 * 86400, await ExpireAfterSeconds("webBrowserSessions", "StartDateTimeOffset.DateTime"));
+        var keys = await (await Raw().Indexes.ListAsync(Cancel)).ToListAsync(Cancel);
+        Assert.Contains(keys, index => index["key"].AsBsonDocument.Contains("ConnectionIds"));
     }
 
     [Fact]
@@ -220,11 +250,44 @@ public sealed class MongoStoreTests : IAsyncLifetime
     }
 
     [Fact]
-    public void A_retention_shorter_than_a_session_is_refused() =>
-        Assert.Throws<InvalidOperationException>(() => NewStore(s => s.AddSignedChannelMongoDb(TimeSpan.FromHours(8))));
+    public void A_retention_shorter_than_a_session_is_refused()
+    {
+        var services = NewServer(s => s.AddSignedChannelMongoDb(TimeSpan.FromHours(8)));
+
+        Assert.Throws<InvalidOperationException>(() => services.GetRequiredService<IChannelSessionStore>());
+        _refused.Add(services);
+    }
+
+    /// <summary>
+    /// The indexes make things fast and clean up; nothing depends on one to be right. A database user
+    /// who may not create them, for one, used to stop the application from using the stores at all.
+    /// </summary>
+    [Fact]
+    public async Task The_stores_work_when_their_indexes_cannot_be_created()
+    {
+        foreach (var collection in new[] { "webBrowserSessions", "channelTokens", "channelInstructions" })
+        {
+            // 64 indexes is MongoDB's limit, so one more is refused.
+            var server = NewServer(_ => { });
+            await server.GetRequiredService<MongoService>().Database.GetCollection<BsonDocument>(collection).Indexes.CreateManyAsync(
+                Enumerable.Range(0, 63).Select(i => new CreateIndexModel<BsonDocument>(new BsonDocument($"Filler{i}", 1))), Cancel);
+        }
+        var stores = NewServer();
+
+        var session = NewSession(connections: "c1");
+        await stores.GetRequiredService<IChannelSessionStore>().CreateAsync(session);
+        Assert.Equal(session.Id, (await stores.GetRequiredService<IChannelSessionStore>().RemoveConnectionIdAsync("c1"))?.Id);
+        var tokens = stores.GetRequiredService<IChannelTokenStore>();
+        Assert.True(await tokens.ConsumeAndValidateAsync("id", await tokens.GenerateAsync("id", TimeSpan.FromMinutes(1))));
+        Assert.False(await tokens.ConsumeAndValidateAsync("id", await tokens.GenerateAsync("id", TimeSpan.FromSeconds(-1))));
+        var instructions = stores.GetRequiredService<IChannelInstructionStore>();
+        Assert.NotNull(await instructions.DownloadAsync("s", await instructions.StoreAsync("s", new ChannelInstruction("n", null), TimeSpan.FromMinutes(1))));
+        Assert.Null(await instructions.DownloadAsync("s", await instructions.StoreAsync("s", new ChannelInstruction("n", null), TimeSpan.FromSeconds(-1))));
+    }
 
     private async Task<double?> ExpireAfterSeconds(string collection, string field)
     {
+        await SettledAsync(_servers[^1]);
         var indexes = await (await Raw(collection).Indexes.ListAsync(Cancel)).ToListAsync(Cancel);
         var index = indexes.SingleOrDefault(i => i["key"].AsBsonDocument.Contains(field));
         return index is not null && index.TryGetValue("expireAfterSeconds", out var seconds) ? seconds.ToDouble() : null;
